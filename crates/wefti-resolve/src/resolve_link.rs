@@ -148,9 +148,13 @@ pub(crate) fn resolve_link(
     let options = usage
         .collect_for_result(id, UsageField::LinkOptions, &ctx)?
         .entries;
-    let directories = usage
+    let implicit = lower::implicit_directories(model, target, &language, Some(paths));
+    let directories: Vec<_> = usage
         .collect_for_result(id, UsageField::LinkDirectories, &ctx)?
-        .entries;
+        .entries
+        .into_iter()
+        .filter(|entry| !entry.value.is_empty() && !implicit.contains(&entry.value))
+        .collect();
     link.languages = usage
         .language_closure(id, &|id| resolved.get(&id), &ctx, true)?
         .0;
@@ -366,7 +370,20 @@ pub(crate) fn resolve_link(
                     .extend(precompiled.object_library_companions(model, id).cloned());
             } else if let Some(objects) = usage.target_objects(id, &ctx.config, None) {
                 link.objects
-                    .extend(list::split(&objects, list::Empty::Drop));
+                    .extend(
+                        list::split(&objects, list::Empty::Drop)
+                            .into_iter()
+                            .map(|object| {
+                                if model
+                                    .generator
+                                    .is_some_and(wefti_model::GeneratorKind::is_ninja)
+                                {
+                                    lower::build_relative(model, &object)
+                                } else {
+                                    object
+                                }
+                            }),
+                    );
             }
         }
     }
@@ -650,7 +667,11 @@ fn direct_compile_framework_roots<'a>(
                 owned_path = path;
                 &owned_path
             };
-            let Some(root) = framework_root(&layout, imported, path) else {
+            let Some(root) = framework_root(
+                &layout,
+                imported && imports_framework_folder(dependency),
+                path,
+            ) else {
                 return;
             };
             let normalized = Lexical::new(root).normalize();
@@ -723,7 +744,8 @@ fn direct_raw_framework_roots(
     Ok(roots.into_iter().collect())
 }
 
-fn resolve_target_link_language(
+/// Select the link language for a target query without resolved compile units.
+pub(crate) fn resolve_target_link_language(
     model: &ProjectModel,
     target: &Target,
     id: TargetId,
@@ -978,7 +1000,11 @@ fn record_target_framework_parent(
         .artifact(dep_id, ArtifactKind::File, ArtifactPart::Full, config)
         .or_else(|| lower::compute_artifacts(model, dependency, config).file);
     if let Some(path) = path.as_ref()
-        && let Some(root) = framework_root(&layout, imported, path)
+        && let Some(root) = framework_root(
+            &layout,
+            imported && imports_framework_folder(dependency),
+            path,
+        )
     {
         let parent = Lexical::new(Lexical::new(root).parent()).normalize();
         if !parent.is_empty() && !excluded.contains(&parent) {
@@ -987,12 +1013,15 @@ fn record_target_framework_parent(
     }
 }
 
-/// Return the framework bundle that contains the artifact `path`.
-///
-/// Only a framework layout supplies a framework directory. An imported
-/// target without a layout supplies a directory only when its artifact lies in
-/// a `.framework` wrapper. An application bundle never supplies one, also when
-/// it lies inside a framework.
+fn imports_framework_folder(target: &Target) -> bool {
+    matches!(
+        target.kind,
+        TargetKind::StaticLibrary | TargetKind::SharedLibrary | TargetKind::UnknownLibrary
+    )
+}
+
+/// Return the framework directory for a framework target or an imported
+/// library whose location names the framework directory.
 fn framework_root<'p>(
     layout: &ide::BundleKind,
     imported: bool,
@@ -1002,14 +1031,12 @@ fn framework_root<'p>(
         return None;
     }
     match layout {
+        _ if imported && Lexical::new(path).absolute() && path.ends_with(b".framework") => {
+            Some(path)
+        }
         ide::BundleKind::Framework { .. } => layout.root(path),
         _ => None,
     }
-    .or_else(|| {
-        imported
-            .then(|| lower::framework::wrapper_root(path, b".framework"))
-            .flatten()
-    })
 }
 
 /// Collect the framework bundles that supply includes to a target's compile groups.
@@ -1643,6 +1670,188 @@ fn build_path(model: &ProjectModel, path: &[u8]) -> BString {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+    use wefti_host::{Host, PureHost};
+    use wefti_model::{GeneratorKind, TargetOrigin};
+
+    fn test_target(name: &str, kind: TargetKind, sources: &[&str]) -> Target {
+        let mut target = Target::new(
+            name.into(),
+            kind,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        target.sources.extend(
+            sources
+                .iter()
+                .map(|&source| BT::new(source.into(), Default::default())),
+        );
+        target
+    }
+
+    #[test]
+    fn explicit_link_directories_keep_spelling_and_skip_implicit_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use wefti_diag::{Backtrace, Frame, FrameKind};
+
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        model.generator = Some(GeneratorKind::Ninja);
+        for (name, value) in [
+            ("CMAKE_SYSTEM_NAME", "Darwin"),
+            ("CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES", "/platform/lib"),
+            ("CMAKE_C_IMPLICIT_LINK_DIRECTORIES", "/sdk/usr/lib"),
+            ("CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES", "/usr/lib"),
+            ("CMAKE_EXECUTABLE_RUNTIME_C_FLAG", "-Wl,-rpath,"),
+        ] {
+            model.global.props.set(name.into(), value.into());
+        }
+        let mut app = test_target("app", TargetKind::Executable, &["main.c"]);
+        for (line, dir) in [
+            (1, "/platform/lib"),
+            (2, "/src/."),
+            (3, "/sdk/usr/lib/../lib"),
+            (4, "/usr/lib"),
+            (5, "/src/."),
+            (6, "/sdk-alias"),
+        ] {
+            let origin = Backtrace::default().push(Frame {
+                file: b"/src/CMakeLists.txt".as_slice().into(),
+                line,
+                name: None,
+                kind: FrameKind::Command,
+            });
+            app.usage
+                .push(UsageField::LinkDirectories, BT::new(dir.into(), origin));
+        }
+        let id = model.add_target(app)?;
+        let host = PureHost::default();
+        host.seed_file(Path::new("/src/main.c"), b"")?;
+        host.seed_file(Path::new("/sdk/usr/lib/libc.a"), b"")?;
+        host.symlink(Path::new("/sdk/usr/lib"), Path::new("/sdk-alias"))?;
+        let result = crate::resolve(&model, &host, &[])?;
+        let step = result
+            .targets
+            .iter()
+            .find(|target| target.id == id)
+            .and_then(|target| target.link.as_ref())
+            .ok_or("Missing executable link step.")?;
+        let explicit: Vec<_> = step
+            .fragments
+            .iter()
+            .filter(|fragment| fragment.role == LinkFragmentRole::LibraryPath)
+            .map(|fragment| {
+                (
+                    fragment.text.value.as_slice(),
+                    fragment.text.backtrace.top().map(|frame| frame.line),
+                )
+            })
+            .collect();
+        assert_eq!(
+            explicit,
+            [(b"-L/src/.".as_slice(), Some(2)), (b"-L/usr/lib", Some(4))]
+        );
+        let rpath = result
+            .graphs
+            .first()
+            .and_then(|graph| graph.link_runtime_paths.get(&step.output))
+            .and_then(|paths| paths.rpath.as_ref())
+            .ok_or("Missing runtime path.")?;
+        assert_eq!(rpath, "-Wl,-rpath,/src/. -Wl,-rpath,/usr/lib");
+        Ok(())
+    }
+
+    #[test]
+    fn ninja_target_objects_keep_text_spelling_and_unity_prepend_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::usage::ObjectPaths;
+        use wefti_genex::GenexHost;
+
+        for (generator, config, directory) in [
+            (GeneratorKind::Ninja, ConfigId::default(), "./"),
+            (
+                GeneratorKind::NinjaMultiConfig,
+                ConfigId("Debug".into()),
+                "Debug/",
+            ),
+        ] {
+            let mut model = ProjectModel::default();
+            model.set_root_dirs("/src".into(), "/out".into());
+            model.generator = Some(generator);
+            let mut o = test_target(
+                "o",
+                TargetKind::ObjectLibrary,
+                &["a.c", "b.c", "c.c", "z.c"],
+            );
+            o.props.set("UNITY_BUILD".into(), "ON".into());
+            o.props.set("UNITY_BUILD_BATCH_SIZE".into(), "1".into());
+            model
+                .dir_mut(DirId::ROOT)
+                .source_props
+                .entry("/src/z.c".into())
+                .or_default()
+                .set("SKIP_UNITY_BUILD_INCLUSION".into(), "ON".into());
+            let id = model.add_target(o)?;
+            model.add_target(test_target(
+                "collect",
+                TargetKind::StaticLibrary,
+                &["$<TARGET_OBJECTS:o>"],
+            ))?;
+            let host = PureHost::default();
+            for file in ["/src/a.c", "/src/b.c", "/src/c.c", "/src/z.c"] {
+                host.seed_file(Path::new(file), b"")?;
+            }
+            let result = crate::resolve(&model, &host, std::slice::from_ref(&config))?;
+            let paths = ObjectPaths::new(&result.targets);
+            let mut usage = UsageResolver::new(&model);
+            let evaluator = usage.host(DirId::ROOT).with_object_paths(&paths);
+            let objects = evaluator
+                .target_objects(crate::usage::handle(id), &config, None)
+                .ok_or("Missing target objects.")?;
+            let names = [
+                "Unity/unity_2_c.c.o",
+                "Unity/unity_1_c.c.o",
+                "Unity/unity_0_c.c.o",
+                "z.c.o",
+            ];
+            let expected = list::join(
+                names.map(|name| BString::from(format!("/out/CMakeFiles/o.dir/{directory}{name}"))),
+            );
+            assert_eq!(objects, expected);
+            let filtered = evaluator
+                .target_objects(crate::usage::handle(id), &config, Some(b"z.c"))
+                .ok_or("Missing filtered target objects.")?;
+            assert_eq!(filtered, format!("/out/CMakeFiles/o.dir/{directory}z.c.o"));
+            let (inputs, invocations) = result
+                .graphs
+                .iter()
+                .flat_map(|graph| &graph.steps)
+                .find_map(|step| match step {
+                    crate::BuildStep::Link {
+                        inputs,
+                        step,
+                        invocations,
+                        ..
+                    } if step.kind == LinkKind::StaticArchive => Some((inputs, invocations)),
+                    _ => None,
+                })
+                .ok_or("Missing archive step.")?;
+            let build_dir = if directory == "./" { "" } else { directory };
+            let expected_inputs =
+                names.map(|name| BString::from(format!("CMakeFiles/o.dir/{build_dir}{name}")));
+            assert_eq!(inputs.as_slice(), expected_inputs);
+            let command_objects: Vec<_> = invocations
+                .iter()
+                .flat_map(|invocation| invocation.argv().iter())
+                .filter(|arg| arg.ends_with(b".o"))
+                .cloned()
+                .collect();
+            assert_eq!(command_objects, expected_inputs);
+        }
+        Ok(())
+    }
 
     #[test]
     fn framework_root_accepts_only_framework_layouts() {
@@ -1655,9 +1864,16 @@ mod tests {
             framework_root(&framework, false, library),
             Some(b"/opt/Foo.framework".as_slice())
         );
+        assert_eq!(framework_root(&ide::BundleKind::None, true, library), None);
+        let directory: &[u8] = b"/opt/Foo.framework";
         assert_eq!(
-            framework_root(&ide::BundleKind::None, true, library),
-            Some(b"/opt/Foo.framework".as_slice())
+            framework_root(&ide::BundleKind::None, true, directory),
+            Some(directory)
+        );
+        assert_eq!(framework_root(&framework, true, directory), Some(directory));
+        assert_eq!(
+            framework_root(&ide::BundleKind::None, false, directory),
+            None
         );
         assert_eq!(framework_root(&ide::BundleKind::None, false, library), None);
 
@@ -1672,6 +1888,97 @@ mod tests {
             b"/opt/Foo.framework/Versions/A/Helpers/helper.app/Contents/MacOS/helper";
         assert_eq!(framework_root(&app, true, helper), None);
         assert_eq!(framework_root(&app, false, helper), None);
+    }
+
+    #[test]
+    fn imported_framework_search_flags_follow_the_selected_location_and_layout()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use wefti_model::{ImportedVisibility, LinkItem};
+
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        model
+            .global
+            .props
+            .set("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+        let mut app = test_target("app", TargetKind::Executable, &["main.c"]);
+        let link = app.usage.link_libraries.get_or_insert_default();
+        for (name, kind, framework, location) in [
+            (
+                "binary",
+                TargetKind::UnknownLibrary,
+                "OFF",
+                "/binary/Foo.framework/Versions/A/Foo",
+            ),
+            (
+                "folder",
+                TargetKind::UnknownLibrary,
+                "OFF",
+                "/folder/Bar.framework",
+            ),
+            (
+                "declared",
+                TargetKind::SharedLibrary,
+                "ON",
+                "/declared/Baz.framework/Baz",
+            ),
+        ] {
+            let mut target = test_target(name, kind, &[]);
+            target.origin = TargetOrigin::Imported(ImportedVisibility::Global);
+            target
+                .props
+                .set("IMPORTED_LOCATION_RELEASE".into(), location.into());
+            target
+                .props
+                .set("MAP_IMPORTED_CONFIG_DEBUG".into(), "Release".into());
+            target.props.set("FRAMEWORK".into(), framework.into());
+            model.add_target(target)?;
+            link.push(LinkItem {
+                text: BT::new(name.into(), Default::default()),
+                lookup_dir: DirId::ROOT,
+                opens_lookup_scope: false,
+                closes_lookup_scope: false,
+                scope: None,
+            });
+        }
+        let id = model.add_target(app)?;
+        let target = model.target(id).ok_or("Missing executable.")?;
+        let config = ConfigId("Debug".into());
+        let mut usage = UsageResolver::new(&model);
+        let declared = model
+            .find_target(DirId::ROOT, b"declared")
+            .ok_or("Missing framework target.")?;
+        let location = usage
+            .artifact(declared, ArtifactKind::File, ArtifactPart::Full, &config)
+            .ok_or("Missing imported framework location.")?;
+        let layout = ide::bundle_kind(model.target(declared).ok_or("Missing framework target.")?);
+        assert_eq!(
+            framework_root(&layout, true, &location),
+            Some(b"/declared/Baz.framework".as_slice())
+        );
+        assert_eq!(
+            compile_framework_flag_dirs(&model, target, id, &config, &mut usage)?,
+            ["/folder"],
+        );
+        let includes = usage.collect_includes(
+            id,
+            &EvalContext {
+                config,
+                language: Some("C".into()),
+                ..EvalContext::default()
+            },
+        )?;
+        assert!(
+            includes
+                .iter()
+                .any(|entry| entry.path.value == "/declared/Baz.framework")
+        );
+        assert!(
+            !includes
+                .iter()
+                .any(|entry| entry.path.value.starts_with(b"/binary/"))
+        );
+        Ok(())
     }
 
     #[test]

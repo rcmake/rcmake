@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use indexmap::IndexSet;
-use wefti_base::{BString, list, path_lex::Lexical, shell::quote, truth};
+use wefti_base::{BString, ByteSlice, list, path_lex::Lexical, shell::quote, truth};
 use wefti_diag::{PolicyId, PolicyStatus};
 use wefti_genex::{ConfigId, EvalContext, UsageTraversal, evaluate};
 use wefti_model::{DirId, GeneratorKind, ProjectModel, Target, TargetId, TargetKind};
@@ -29,8 +29,8 @@ mod response;
 pub(super) mod rpath;
 mod rpath_macho;
 use driver::{
-    LinkerDriver, archive_commands, deduplicate_darwin_flags, definition_file, library_file,
-    shared_library, target_definition_files, without_empty_output_flags,
+    LinkerDriver, archive_commands, definition_file, library_file, shared_library,
+    target_definition_files, without_empty_output_flags,
 };
 pub(crate) use frameworks::bundle_name as framework_bundle_name;
 pub(crate) use rpath::{SharedDependencyMode, links_shared_dependency, shared_dependency_mode};
@@ -226,7 +226,7 @@ fn executable_extra_flags(
 /// Return effective `POSITION_INDEPENDENT_CODE` for `target`, checking the
 /// target property and transitive compile-usage (`compatibility_targets`)
 /// `INTERFACE_POSITION_INDEPENDENT_CODE` entries — excluding `$<LINK_ONLY:...>`.
-fn effective_position_independent(
+pub(super) fn effective_position_independent(
     model: &ProjectModel,
     target_id: TargetId,
     target: &Target,
@@ -898,9 +898,6 @@ pub(super) fn link(
     }
     if kind == LinkKind::SharedLibrary && darwin {
         flags.extend(darwin_versions(model, target, language));
-    }
-    if darwin {
-        deduplicate_darwin_flags(&mut flags);
     }
     let mut inputs = objects.clone();
     // `cmNinjaNormalTargetGenerator::WriteLinkStatement`: a Rust link step links
@@ -1811,18 +1808,14 @@ fn link_libraries(
 }
 
 fn darwin_versions(model: &ProjectModel, target: &Target, language: &[u8]) -> Vec<BString> {
-    let version = target.props.get(b"VERSION").filter(|v| !v.is_empty());
-    let soversion = target.props.get(b"SOVERSION").filter(|v| !v.is_empty());
     let current = target
         .props
         .get(b"MACHO_CURRENT_VERSION")
-        .or(version)
-        .or(soversion);
+        .or_else(|| target.props.get(b"VERSION"));
     let compatibility = target
         .props
         .get(b"MACHO_COMPATIBILITY_VERSION")
-        .or(soversion)
-        .or(version);
+        .or_else(|| target.props.get(b"SOVERSION"));
     let mut flags = Vec::new();
     for (value, key, fallback) in [
         (
@@ -1845,16 +1838,43 @@ fn darwin_versions(model: &ProjectModel, target: &Target, language: &[u8]) -> Ve
 }
 
 fn macho_version(value: &[u8]) -> Option<BString> {
-    let mut version = value.split(|&byte| byte == b'.');
-    let mut component = || {
-        version
-            .next()
-            .and_then(|part| std::str::from_utf8(part).ok())
-            .and_then(|part| part.parse::<u32>().ok())
-            .unwrap_or_default()
-    };
-    let (major, minor, patch) = (component(), component(), component());
-    (major != 0 || minor != 0 || patch != 0).then(|| format!("{major}.{minor}.{patch}").into())
+    let mut version = value;
+    let mut parts = [0; 3];
+    for part in &mut parts {
+        let input = version.trim_start_with(|ch| ch.is_ascii_whitespace() || ch == '\u{000b}');
+        let (negative, digits) = match input.split_first() {
+            Some((b'-', rest)) => (true, rest),
+            Some((b'+', rest)) => (false, rest),
+            _ => (false, input),
+        };
+        let end = digits
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        let (prefix, rest) = digits.split_at(end);
+        if prefix.is_empty() {
+            break;
+        }
+        // Darwin scanf converts the magnitude as an unsigned long, then
+        // stores the low bits in the signed int.
+        *part = std::str::from_utf8(prefix)
+            .ok()
+            .and_then(|prefix| prefix.parse::<u64>().ok())
+            .map_or(-1, |value| {
+                let value = value as i32;
+                if negative {
+                    value.wrapping_neg()
+                } else {
+                    value
+                }
+            });
+        let Some(rest) = rest.strip_prefix(b".") else {
+            break;
+        };
+        version = rest;
+    }
+    let [major, minor, patch] = parts;
+    (major > 0 || minor > 0 || patch > 0).then(|| format!("{major}.{minor}.{patch}").into())
 }
 
 fn takes_separate_non_file_arg(arg: &[u8]) -> bool {
@@ -2385,6 +2405,125 @@ mod tests {
     use wefti_model::{DirId, ProjectModel, Target, TargetKind, TargetOrigin};
 
     use super::*;
+
+    #[test]
+    fn macho_versions_use_signed_decimal_prefixes() {
+        for (input, expected) in [
+            ("1.11.2-PRE-GIT", Some("1.11.2")),
+            ("1.2beta.3", Some("1.2.0")),
+            ("alpha.2.3", None),
+            ("1", Some("1.0.0")),
+            ("0.0.0", None),
+            ("", None),
+            ("-1.-2.-3", None),
+            (" -1. +2.3", Some("-1.2.3")),
+            ("\x0b+1.2.3", Some("1.2.3")),
+            ("1 .2.3", Some("1.0.0")),
+            ("2147483648.2.3", Some("-2147483648.2.3")),
+            ("18446744073709551616.2.3", Some("-1.2.3")),
+        ] {
+            assert_eq!(macho_version(input.as_bytes()), expected.map(BString::from));
+        }
+        let model = ProjectModel::default();
+        let mut target = Target::new(
+            "lib".into(),
+            TargetKind::SharedLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        target.props.set("VERSION".into(), "1.2.3-rc".into());
+        assert_eq!(
+            darwin_versions(&model, &target, b"C"),
+            ["-current_version 1.2.3"]
+        );
+        target.props.set("SOVERSION".into(), "A".into());
+        target.props.set("MACHO_CURRENT_VERSION".into(), "".into());
+        assert!(darwin_versions(&model, &target, b"C").is_empty());
+        target
+            .props
+            .set("MACHO_COMPATIBILITY_VERSION".into(), "+2.3".into());
+        assert_eq!(
+            darwin_versions(&model, &target, b"C"),
+            ["-compatibility_version 2.3.0"]
+        );
+    }
+
+    #[test]
+    fn darwin_link_keeps_repeated_flags_from_platform_and_user()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::path::Path;
+        use wefti_host::PureHost;
+        use wefti_model::BT;
+
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        model.generator = Some(GeneratorKind::Ninja);
+        for (name, value) in [
+            ("CMAKE_SYSTEM_NAME", "Darwin"),
+            (
+                "CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS",
+                "-dynamiclib -Wl,-headerpad_max_install_names",
+            ),
+            (
+                "CMAKE_SHARED_LINKER_FLAGS",
+                "-Wl,-search_paths_first -Wl,-headerpad_max_install_names",
+            ),
+        ] {
+            model.global.props.set(name.into(), value.into());
+        }
+        for (name, framework) in [("lib", "OFF"), ("fw", "ON")] {
+            let mut target = Target::new(
+                name.into(),
+                TargetKind::SharedLibrary,
+                TargetOrigin::Normal,
+                DirId::ROOT,
+                Default::default(),
+                Default::default(),
+            );
+            target.props.set("FRAMEWORK".into(), framework.into());
+            target
+                .sources
+                .push(BT::new("a.c".into(), Default::default()));
+            model.add_target(target)?;
+        }
+        let host = PureHost::default();
+        host.seed_file(Path::new("/src/a.c"), b"")?;
+        let result = crate::resolve(&model, &host, &[])?;
+        let commands: Vec<_> = result
+            .graphs
+            .iter()
+            .flat_map(|graph| &graph.steps)
+            .filter_map(|step| match step {
+                crate::BuildStep::Link { invocations, .. } => invocations.first(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(commands.len(), 2);
+        for command in commands {
+            let flags: Vec<_> = command
+                .argv()
+                .iter()
+                .filter_map(|arg| {
+                    matches!(
+                        arg.as_slice(),
+                        b"-Wl,-headerpad_max_install_names" | b"-Wl,-search_paths_first"
+                    )
+                    .then_some(arg.as_slice())
+                })
+                .collect();
+            assert_eq!(
+                flags,
+                [
+                    b"-Wl,-headerpad_max_install_names".as_slice(),
+                    b"-Wl,-search_paths_first",
+                    b"-Wl,-headerpad_max_install_names",
+                ]
+            );
+        }
+        Ok(())
+    }
 
     /// Return the file inputs of the `app` link step, with `app` linking `items`.
     fn app_link_files(

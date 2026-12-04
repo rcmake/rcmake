@@ -5,7 +5,7 @@ use wefti_diag::{
     Backtrace, Diagnostic, Effect, Location, MessageKind, PolicyId, PolicyStatus, RenderOptions,
     render,
 };
-use wefti_model::{BT, DirId, ProjectModel, Target};
+use wefti_model::{BT, DirId, ProjectModel, Target, UsageField};
 
 use super::shell::{FlagEscape, join_words};
 use super::{definition, target_property};
@@ -61,7 +61,9 @@ fn language_standard(
         .get(&property)
         .filter(|value| !value.is_empty());
     let default = default_standard(model, target, language);
-    let mut value = explicit.map(|value| value.as_slice());
+    let mut value = explicit
+        .map(|value| value.as_slice())
+        .or_else(|| configured_feature_standard(target, language, default));
     let mut backtraces = Vec::new();
     for feature in features {
         let Some(required) = feature_standard(language, &feature.value) else {
@@ -85,6 +87,32 @@ fn language_standard(
         value: value?.into(),
         backtraces,
     })
+}
+
+/// Recover the standard set by literal `target_compile_features` calls when
+/// the model has no recorded standard. Generation starts at that level.
+fn configured_feature_standard(
+    target: &Target,
+    language: &[u8],
+    default: Option<&[u8]>,
+) -> Option<&'static [u8]> {
+    target
+        .usage
+        .entries(UsageField::CompileFeatures)
+        .iter()
+        .filter(|entry| {
+            entry
+                .backtrace
+                .top()
+                .and_then(|frame| frame.name.as_deref())
+                .is_some_and(|name| name.eq_ignore_ascii_case(b"target_compile_features"))
+        })
+        .flat_map(|entry| list::iter(&entry.value, list::Empty::Drop))
+        .filter_map(|feature| feature_standard(language, &feature))
+        .max_by_key(|standard| rank(language, standard))
+        .filter(|standard| {
+            rank(language, standard) > default.and_then(|value| rank(language, value))
+        })
 }
 
 fn default_standard<'a>(
@@ -718,5 +746,90 @@ fn cmp0128_message(model: &ProjectModel, target: &Target, language: &[u8]) -> Op
             )
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wefti_diag::{Frame, FrameKind};
+    use wefti_model::{TargetKind, TargetOrigin};
+
+    #[test]
+    fn standard_retains_lower_feature_traces_and_resets_on_generation_increase()
+    -> Result<(), &'static str> {
+        let mut model = ProjectModel::default();
+        model
+            .global
+            .props
+            .set("CMAKE_CXX_STANDARD_DEFAULT".into(), "14".into());
+        let mut target = Target::new(
+            "lib".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let trace = |line| {
+            Backtrace::default().push(Frame {
+                file: b"/src/CMakeLists.txt".as_slice().into(),
+                line,
+                name: Some(b"target_compile_features".as_slice().into()),
+                kind: FrameKind::Command,
+            })
+        };
+        let lower = BT::new("cxx_std_14".into(), trace(1));
+        let higher = BT::new("cxx_std_17".into(), trace(2));
+        let dynamic = BT::new("cxx_std_20".into(), trace(3));
+        let interface = BT::new("cxx_constexpr".into(), trace(4));
+        target
+            .usage
+            .push(UsageField::CompileFeatures, lower.clone());
+        assert!(language_standard(&model, &target, b"CXX", std::slice::from_ref(&lower)).is_none());
+        target
+            .usage
+            .push(UsageField::CompileFeatures, higher.clone());
+        target.usage.push(
+            UsageField::CompileFeatures,
+            BT::new("$<$<CONFIG:Debug>:cxx_std_20>".into(), trace(3)),
+        );
+        let cases = [
+            (vec![lower.clone(), higher.clone()], "17", vec![1, 2]),
+            (
+                vec![
+                    lower.clone(),
+                    higher.clone(),
+                    dynamic.clone(),
+                    interface.clone(),
+                ],
+                "20",
+                vec![3, 4],
+            ),
+        ];
+        for (features, expected, traces) in cases {
+            let standard =
+                language_standard(&model, &target, b"CXX", &features).ok_or("Missing standard.")?;
+            assert_eq!(standard.value, expected);
+            assert_eq!(
+                standard
+                    .backtraces
+                    .iter()
+                    .filter_map(|trace| trace.top().map(|frame| frame.line))
+                    .collect::<Vec<_>>(),
+                traces
+            );
+        }
+        target.props.set("CXX_STANDARD".into(), "23".into());
+        let standard = language_standard(
+            &model,
+            &target,
+            b"CXX",
+            &[lower, higher, dynamic, interface],
+        )
+        .ok_or("Missing explicit standard.")?;
+        assert_eq!(standard.value, "23");
+        assert_eq!(standard.backtraces.len(), 4);
+        Ok(())
     }
 }

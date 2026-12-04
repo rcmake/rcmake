@@ -78,7 +78,7 @@ impl TargetDependGraph {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// All utility items of `target`, in the order that the project created them.
+    /// All utility items of `target`, in target and cross-configuration order.
     #[must_use]
     pub fn utility_items(&self, target: TargetId) -> &[UtilityItem] {
         self.utilities.get(&target).map_or(&[], Vec::as_slice)
@@ -321,6 +321,7 @@ pub(crate) fn compute(
                 });
             }
         }
+        utilities.sort_by_key(|item| utility_order(model, item));
         graph.utilities.insert(id, utilities);
         if !names.is_empty() {
             graph.source_paths.insert(id, names);
@@ -356,6 +357,7 @@ pub(crate) fn compute(
                 });
             }
         }
+        utilities.sort_by_key(|item| utility_order(model, item));
     }
     // The initial graph is the union of all configurations, so a cycle can
     // exist here even when no single configuration has one.
@@ -572,7 +574,7 @@ fn utility_items(
     {
         add(&real_name(reuse), reuse, false, &Backtrace::default());
     }
-    utilities.finish()
+    utilities.finish(model)
 }
 
 /// The utilities of one target (`cmTarget::Utilities`).
@@ -580,40 +582,51 @@ fn utility_items(
 /// CMake keeps them in a set that is ordered by the stored name and the cross flag. The
 /// stored name of a program in a command is the name of the target, and the stored name
 /// of a `DEPENDS` entry is the name as written, for example an alias. The first entry of a
-/// name keeps its backtrace. Two names can find one target, and then the first name in the
-/// set order gives the backtrace of the dependency. The items keep the order in which the
-/// target first found them.
+/// name keeps its backtrace. When two names find one target, the first name in
+/// the set supplies its backtrace. The resulting generator-target set uses
+/// target identity and the cross flag for traversal.
 #[derive(Default)]
 struct Utilities {
-    order: IndexSet<(TargetId, bool)>,
-    named: std::collections::BTreeMap<(BString, bool, usize), (TargetId, Backtrace)>,
-    known: IndexSet<(BString, bool)>,
+    named: std::collections::BTreeMap<(BString, bool), (TargetId, Backtrace)>,
 }
 
 impl Utilities {
     fn add(&mut self, name: &[u8], dependency: TargetId, cross: bool, backtrace: &Backtrace) {
-        self.order.insert((dependency, cross));
-        if self.known.insert((name.into(), cross)) {
-            let index = self.named.len();
-            self.named
-                .insert((name.into(), cross, index), (dependency, backtrace.clone()));
-        }
+        self.named
+            .entry((name.into(), cross))
+            .or_insert_with(|| (dependency, backtrace.clone()));
     }
 
-    fn finish(self) -> Vec<UtilityItem> {
-        let mut chosen = IndexMap::<(TargetId, bool), Backtrace>::new();
-        for ((_, cross, _), (dependency, backtrace)) in self.named {
+    fn finish(self, model: &ProjectModel) -> Vec<UtilityItem> {
+        let mut chosen = std::collections::BTreeMap::<(TargetId, bool), Backtrace>::new();
+        for ((_, cross), (dependency, backtrace)) in self.named {
             chosen.entry((dependency, cross)).or_insert(backtrace);
         }
-        self.order
+        let mut utilities: Vec<_> = chosen
             .into_iter()
-            .map(|(target, cross)| UtilityItem {
+            .map(|((target, cross), backtrace)| UtilityItem {
                 target,
                 cross,
-                backtrace: chosen.shift_remove(&(target, cross)).unwrap_or_default(),
+                backtrace,
             })
-            .collect()
+            .collect();
+        utilities.sort_by_key(|item| utility_order(model, item));
+        utilities
     }
+}
+
+fn utility_order(
+    model: &ProjectModel,
+    item: &UtilityItem,
+) -> (bool, wefti_model::DirId, TargetId, bool) {
+    // CMake allocates imported generator targets before normal targets,
+    // in directory order and then in declaration order within a directory.
+    let (normal, dir) = model
+        .target(item.target)
+        .map_or((true, wefti_model::DirId::ROOT), |target| {
+            (!target.is_imported(), target.dir)
+        });
+    (normal, dir, item.target, item.cross)
 }
 
 /// Add the utilities of one command: programs and generator expression targets
@@ -824,14 +837,15 @@ impl Collector<'_> {
             cross: false,
             backtrace: Backtrace::default(),
         });
-        let items: Vec<_> = self
+        let mut items: Vec<_> = self
             .graph
             .utility_items(id)
             .iter()
             .cloned()
             .chain(extra)
             .collect();
-        for item in &items {
+        items.sort_by_key(|item| utility_order(self.model, item));
+        for item in items {
             if self.emitted.insert(self.graph, item.target, item.cross) {
                 self.add_target_depend(node, item.target, &item.backtrace, false, item.cross);
             }
@@ -1756,7 +1770,7 @@ mod tests {
             items.iter().map(|item| (item.target, item.cross)).collect();
         // `COMMAND tool` -> cross = true; bare `DEPENDS bare` -> cross = true;
         // full-path `DEPENDS /build/bin/tool` -> cross = false.
-        assert_eq!(flags, vec![(tool, true), (bare, true), (tool, false)]);
+        assert_eq!(flags, vec![(tool, false), (tool, true), (bare, true)]);
         Ok(())
     }
 
@@ -1886,9 +1900,9 @@ mod tests {
             flags,
             vec![
                 (wrap_id, true),
-                (capnp_tool_id, true),
-                (rel_tool_id, true),
                 (win_tool_id, false),
+                (rel_tool_id, true),
+                (capnp_tool_id, true),
             ]
         );
         Ok(())
@@ -2166,23 +2180,6 @@ mod tests {
         })
     }
 
-    fn one_target_id() -> TargetId {
-        use wefti_diag::PolicyMap;
-        use wefti_model::{DirId, TargetOrigin};
-
-        let mut model = ProjectModel::default();
-        model
-            .add_target(Target::new(
-                "tool".into(),
-                TargetKind::Executable,
-                TargetOrigin::Normal,
-                DirId::ROOT,
-                Backtrace::default(),
-                PolicyMap::default(),
-            ))
-            .expect("fixture target")
-    }
-
     fn utility_backtrace_lines(items: &[UtilityItem]) -> Vec<(bool, Option<u32>)> {
         items
             .iter()
@@ -2191,42 +2188,218 @@ mod tests {
     }
 
     #[test]
-    fn utility_name_order_decides_which_backtrace_a_target_keeps() {
-        let target = one_target_id();
+    fn utility_name_order_decides_which_backtrace_a_target_keeps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        let target = make_target(&mut model, "tool", TargetKind::Executable)?;
         // A program is stored by its target name and `DEPENDS` by the name as written.
         // `"ns::tool"` sorts before `"tool"`, so the `DEPENDS` entry has no backtrace.
         let mut utilities = Utilities::default();
         utilities.add(b"tool", target, true, &line_trace(11));
         utilities.add(b"ns::tool", target, true, &Backtrace::default());
-        assert_eq!(utility_backtrace_lines(&utilities.finish()), [(true, None)]);
+        assert_eq!(
+            utility_backtrace_lines(&utilities.finish(&model)),
+            [(true, None)]
+        );
 
         // An uppercase alias prefix sorts before the lowercase name too.
         let mut utilities = Utilities::default();
         utilities.add(b"btool", target, true, &line_trace(12));
         utilities.add(b"A::btool", target, true, &Backtrace::default());
-        assert_eq!(utility_backtrace_lines(&utilities.finish()), [(true, None)]);
+        assert_eq!(
+            utility_backtrace_lines(&utilities.finish(&model)),
+            [(true, None)]
+        );
 
         // `"atool"` sorts before `"z::atool"`, so the program entry keeps its backtrace.
         let mut utilities = Utilities::default();
         utilities.add(b"z::atool", target, true, &Backtrace::default());
         utilities.add(b"atool", target, true, &line_trace(8));
         assert_eq!(
-            utility_backtrace_lines(&utilities.finish()),
+            utility_backtrace_lines(&utilities.finish(&model)),
             [(true, Some(8))]
         );
+        Ok(())
     }
 
     #[test]
-    fn utility_with_one_name_keeps_the_first_backtrace_and_each_cross_flag() {
-        let target = one_target_id();
+    fn utility_with_one_name_keeps_the_first_backtrace_and_each_cross_flag()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        let target = make_target(&mut model, "tool", TargetKind::Executable)?;
         let mut utilities = Utilities::default();
         utilities.add(b"tool", target, true, &line_trace(2));
         utilities.add(b"tool", target, true, &line_trace(3));
         utilities.add(b"tool", target, false, &Backtrace::default());
         assert_eq!(
-            utility_backtrace_lines(&utilities.finish()),
-            [(true, Some(2)), (false, None)]
+            utility_backtrace_lines(&utilities.finish(&model)),
+            [(false, None), (true, Some(2))]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn imported_executables_share_first_visit_to_provider() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use wefti_model::{BT, DirId, ImportedVisibility, TargetOrigin};
+
+        for (declarations, expected_line) in [
+            ([("one", 11), ("two", 12)], 11),
+            ([("two", 12), ("one", 11)], 12),
+        ] {
+            let mut model = ProjectModel::default();
+            model.set_root_dirs("/src".into(), "/build".into());
+            let provider = make_target(&mut model, "provider", TargetKind::Utility)?;
+            for (name, line) in declarations {
+                let mut tool = Target::new(
+                    name.into(),
+                    TargetKind::Executable,
+                    TargetOrigin::Imported(ImportedVisibility::Global),
+                    DirId::ROOT,
+                    Backtrace::default(),
+                    Default::default(),
+                );
+                tool.utility_deps
+                    .push(BT::new("provider".into(), line_trace(line)));
+                model.add_target(tool)?;
+            }
+            let host = wefti_host::PureHost::default();
+            let paths = SourcePaths::new(&host);
+            for (names, direct) in [
+                (["two", "one"], false),
+                (["one", "two"], false),
+                (["two", "one"], true),
+            ] {
+                let mut model = model.clone();
+                let consumer = make_target(&mut model, "consumer", TargetKind::StaticLibrary)?;
+                let raw = model.target_mut(consumer).ok_or("Missing consumer.")?;
+                raw.utility_deps
+                    .extend(names.map(|name| BT::new(name.into(), line_trace(20))));
+                if direct {
+                    raw.utility_deps
+                        .push(BT::new("provider".into(), line_trace(23)));
+                }
+                let mut usage = UsageResolver::new(&model);
+                let graph = compute(
+                    &model,
+                    &[ConfigId::default()],
+                    (&[], &[]),
+                    &paths,
+                    &mut usage,
+                )?;
+                let [dependency] = graph.direct_depends(consumer) else {
+                    return Err("Expected one provider dependency.".into());
+                };
+                assert_eq!(dependency.target, provider);
+                assert_eq!(
+                    dependency.backtrace.top().map(|frame| frame.line),
+                    Some(expected_line)
+                );
+                if direct {
+                    let direct_utility = graph
+                        .order_dependencies(&model, consumer)
+                        .find(|item| item.target == provider)
+                        .ok_or("Missing direct utility.")?;
+                    assert_eq!(
+                        direct_utility.backtrace.top().map(|frame| frame.line),
+                        Some(23)
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn target_objects_in_command_leave_explicit_dependencies_without_command_backtrace()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::path::Path;
+        use wefti_model::{BT, CustomCommand, DirId, GeneratorKind};
+
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+        model.generator = Some(GeneratorKind::Ninja);
+        let object = make_target(&mut model, "o", TargetKind::ObjectLibrary)?;
+        model
+            .target_mut(object)
+            .ok_or("Missing object library.")?
+            .sources
+            .push(BT::new("a.c".into(), line_trace(1)));
+        let mut consumers = Vec::new();
+        for (name, output, explicit) in [
+            ("with", "with.out", true),
+            ("without", "without.out", false),
+        ] {
+            let mut copy = CustomCommand::new(
+                DirId::ROOT,
+                CustomCommandKind::Output,
+                line_trace(2),
+                Default::default(),
+            );
+            copy.outputs
+                .push(BT::new(format!("/build/{output}").into(), line_trace(2)));
+            copy.command_lines
+                .push(vec!["echo".into(), "$<TARGET_OBJECTS:o>".into()]);
+            if explicit {
+                copy.depends.push(BT::new("o".into(), line_trace(2)));
+            }
+            model.add_command(copy)?;
+            let consumer = make_target(&mut model, name, TargetKind::Utility)?;
+            let mut utility = CustomCommand::new(
+                DirId::ROOT,
+                CustomCommandKind::Utility(consumer),
+                line_trace(3),
+                Default::default(),
+            );
+            utility.depends.push(BT::new(output.into(), line_trace(3)));
+            model.add_command(utility)?;
+            consumers.push((consumer, output, explicit));
+        }
+        let host = wefti_host::PureHost::default();
+        host.seed_file(Path::new("/src/a.c"), b"")?;
+        let result = crate::resolve(&model, &host, &[])?;
+        for (consumer, output, explicit) in consumers {
+            let graph = result.graphs.first().ok_or("Missing build graph.")?;
+            let command = graph
+                .steps
+                .iter()
+                .find_map(|step| match step {
+                    crate::BuildStep::Custom(step)
+                        if step.outputs.iter().any(|path| path == output) =>
+                    {
+                        Some(step)
+                    }
+                    _ => None,
+                })
+                .ok_or("Missing custom command.")?;
+            assert_eq!(
+                command
+                    .target_dependencies
+                    .iter()
+                    .any(|(id, _)| *id == object),
+                explicit
+            );
+            for items in [
+                result
+                    .target_depends
+                    .direct_depends(consumer)
+                    .iter()
+                    .map(|edge| (edge.target, &edge.backtrace))
+                    .collect::<Vec<_>>(),
+                result
+                    .target_depends
+                    .order_dependencies(&model, consumer)
+                    .map(|edge| (edge.target, &edge.backtrace))
+                    .collect(),
+            ] {
+                assert_eq!(items.len(), usize::from(explicit));
+                for (id, backtrace) in items {
+                    assert_eq!(id, object);
+                    assert!(backtrace.is_empty());
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

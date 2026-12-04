@@ -434,27 +434,6 @@ fn archive_invocations(
     commands
 }
 
-pub(super) fn deduplicate_darwin_flags(flags: &mut [BString]) {
-    let mut seen = IndexSet::new();
-    for flag in flags {
-        let Some(args) = simple_args(flag) else {
-            continue;
-        };
-        let filtered: Vec<_> = args
-            .iter()
-            .filter(|arg| {
-                !matches!(
-                    arg.as_slice(),
-                    b"-Wl,-search_paths_first" | b"-Wl,-headerpad_max_install_names"
-                ) || seen.insert((*arg).clone())
-            })
-            .collect();
-        if filtered.len() != args.len() {
-            *flag = join_words(filtered.into_iter().map(|arg| quote(arg)));
-        }
-    }
-}
-
 fn vs_is_clang_cl_toolset(model: &ProjectModel, target: &Target) -> bool {
     let toolset = definition(model, target.dir, b"CMAKE_VS_PLATFORM_TOOLSET")
         .filter(|value| !value.is_empty())

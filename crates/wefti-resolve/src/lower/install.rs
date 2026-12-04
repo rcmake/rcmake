@@ -82,6 +82,7 @@ pub(crate) fn lower_install_manifest_with_configs(
     }
     super::warn_install_name_policy(model, host);
     let mut usage = UsageResolver::new(model).with_ide(ide);
+    let objects = crate::usage::ObjectPaths::new(targets);
     let runtime = transitive::collect(model, &mut usage, targets)?;
     let edits = runtime_edits(
         model,
@@ -115,7 +116,8 @@ pub(crate) fn lower_install_manifest_with_configs(
                 },
                 ..EvalContext::default()
             };
-            let (value, _) = evaluate(&parse(value)?, &context, &mut usage.host(dir))?;
+            let mut eval_host = usage.host(dir).with_object_paths(&objects);
+            let (value, _) = evaluate(&parse(value)?, &context, &mut eval_host)?;
             Ok(value)
         },
         &mut |dir, config, source| {

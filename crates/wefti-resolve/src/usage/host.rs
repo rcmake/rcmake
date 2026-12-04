@@ -33,6 +33,13 @@ impl<'a> ObjectPaths<'a> {
 
 type TimestampFormatter<'a> = dyn Fn(Option<&[u8]>, bool) -> Option<BString> + 'a;
 
+impl UsageResolver<'_> {
+    /// Return whether any target has an interface PIC requirement.
+    pub(crate) fn has_interface_position_independent_code(&self) -> bool {
+        self.has_interface_pic
+    }
+}
+
 /// Generator expression adapter for a project model and a default lookup directory.
 pub struct ModelGenexHost<'model, 'resolver> {
     pub(super) resolver: &'resolver mut UsageResolver<'model>,
@@ -568,17 +575,26 @@ impl GenexHost for ModelGenexHost<'_, '_> {
             .objects
             .and_then(|paths| paths.0.get(&(id, config.0.as_slice())))
             .filter(|_| target.kind.compiles_objects())
-            .filter(|_| !target.is_imported());
-        let objects = if let Some(resolved) = resolved {
+            .filter(|_| !target.is_imported())
+            .filter(|_| sources.is_some() || target.props.get(b"TARGET_OBJECTS").is_none());
+        if let Some(resolved) = resolved {
             let source_root = &model.dir(target.dir).source_dir;
             let binary_root = &model.dir(DirId::ROOT).binary_dir;
+            let object_path = |object: &BString| {
+                super::artifacts::target_object_path(model, target, config, binary_root, object)
+            };
             let source_filter = sources.map(|values| {
                 list::split(values, list::Empty::Drop)
                     .into_iter()
-                    .map(|path| absolute_path(source_root, &path))
+                    .map(|path| {
+                        self.resolver
+                            .source_paths()
+                            .and_then(|paths| paths.find(model.dir(target.dir), &path))
+                            .unwrap_or_else(|| absolute_path(source_root, &path))
+                    })
                     .collect::<IndexSet<_>>()
             });
-            list::join(
+            Some(list::join(
                 resolved
                     .compile_units
                     .iter()
@@ -587,7 +603,7 @@ impl GenexHost for ModelGenexHost<'_, '_> {
                             filter.contains(&Lexical::new(&unit.source.value).normalize())
                         })
                     })
-                    .map(|unit| absolute_path(binary_root, &unit.object))
+                    .map(|unit| object_path(&unit.object))
                     .chain(
                         sources
                             .is_none()
@@ -595,16 +611,12 @@ impl GenexHost for ModelGenexHost<'_, '_> {
                             .flatten()
                             .into_iter()
                             .flatten()
-                            .map(|object| absolute_path(binary_root, object)),
+                            .map(object_path),
                     ),
-            )
+            ))
         } else {
-            self.resolver.target_objects(id, config, sources)?
-        };
-        if let Some(dependencies) = self.artifact_dependencies {
-            dependencies.borrow_mut().insert((id, config.clone()));
+            self.resolver.target_objects(id, config, sources)
         }
-        Some(objects)
     }
 
     fn target_intermediate_directory(

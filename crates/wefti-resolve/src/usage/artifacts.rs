@@ -1026,7 +1026,7 @@ impl UsageResolver<'_> {
         }
         let object_sources = unity
             .into_iter()
-            .flat_map(|plan| plan.files.keys())
+            .flat_map(|plan| plan.files.keys().rev())
             .map(|path| (path.clone(), true))
             .chain(
                 value
@@ -1074,7 +1074,7 @@ impl UsageResolver<'_> {
                     || lower::object_path(self.model, target, config, &source),
                     |file| file.object_path(self.model, target, config, &source),
                 );
-                absolute_path(binary_root, &object)
+                target_object_path(self.model, target, config, binary_root, &object)
             })
             .collect::<IndexSet<_>>();
         if sources.is_none() {
@@ -1083,10 +1083,28 @@ impl UsageResolver<'_> {
                     .get(&(id, config.clone()))
                     .into_iter()
                     .flatten()
-                    .map(|object| absolute_path(binary_root, object)),
+                    .map(|object| {
+                        target_object_path(self.model, target, config, binary_root, object)
+                    }),
             );
         }
         Some(list::join(files))
+    }
+}
+
+/// Return the absolute object path used by a generator expression.
+pub(super) fn target_object_path(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    binary_root: &[u8],
+    object: &[u8],
+) -> BString {
+    if model.generator == Some(wefti_model::GeneratorKind::Ninja) {
+        let path = lower::file_api_object_path(model, target, config, object);
+        lower::join(binary_root, &path)
+    } else {
+        absolute_path(binary_root, object)
     }
 }
 

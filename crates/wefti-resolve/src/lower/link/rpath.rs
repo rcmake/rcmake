@@ -411,7 +411,7 @@ pub(super) fn runtime_libraries(
                 .entries
                 .into_iter()
                 .filter(|entry| !entry.value.is_empty())
-                .map(|entry| Lexical::new(&entry.value).normalize())
+                .map(|entry| entry.value)
                 .filter(|dir| !implicit.contains(dir)),
         );
     }
@@ -618,9 +618,10 @@ pub(crate) struct ImplicitDirs<'a> {
 
 impl ImplicitDirs<'_> {
     pub(crate) fn contains(&self, dir: &[u8]) -> bool {
-        let dir = super::super::without_trailing_slashes(dir);
+        let normalized = Lexical::new(dir).normalize();
+        let normalized = super::super::without_trailing_slashes(&normalized);
         let (paths, canonical) = &*self.dirs;
-        paths.contains(dir)
+        paths.contains(normalized)
             || self.source_paths.is_some_and(|source_paths| {
                 let mut cache = self.cache.borrow_mut();
                 let real = cache
@@ -1032,13 +1033,24 @@ fn order_runtime_directories(
     let n = dirs.len();
     let mut adj: Vec<IndexSet<usize>> = vec![IndexSet::new(); n];
     let mut in_degree = vec![0usize; n];
+    let canonical: Vec<_> = dirs
+        .keys()
+        .map(|dir| {
+            host.canonicalize(&path::to_native(dir)).map_or_else(
+                |_| Lexical::new(dir).normalize(),
+                |real| path::from_native_cmake(&real),
+            )
+        })
+        .collect();
     let mut exists_cache: HashMap<(usize, &[u8]), bool> = HashMap::new();
     for (item_dir, filename) in items {
         let Some(idx_a) = dirs.get_index_of(item_dir) else {
             continue;
         };
         for (idx_b, (dir_b, _)) in dirs.iter().enumerate() {
-            if idx_b == idx_a || (!dir_b.starts_with(b"/") && !Lexical::new(dir_b).absolute()) {
+            if canonical.get(idx_a) == canonical.get(idx_b)
+                || (!dir_b.starts_with(b"/") && !Lexical::new(dir_b).absolute())
+            {
                 continue;
             }
             let conflict = *exists_cache

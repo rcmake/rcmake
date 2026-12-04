@@ -139,11 +139,16 @@ pub(super) fn ninja_custom(
         } else if verbatim {
             shell.extend_from_slice(&cmake_posix_quote(arg));
         } else {
-            for &byte in arg.iter() {
+            let mut bytes = arg.iter().copied().peekable();
+            while let Some(byte) = bytes.next() {
                 if byte == b' ' {
                     shell.push(b'\\');
                 }
                 shell.push(byte);
+                if byte == b'$' && bytes.peek() == Some(&b'$') {
+                    // The Ninja binding escapes each literal dollar again.
+                    bytes.next();
+                }
             }
         }
     }
@@ -854,6 +859,31 @@ mod tests {
 #[cfg(test)]
 mod custom_tests {
     use super::*;
+
+    #[test]
+    fn legacy_ninja_command_preserves_literal_dollar_pairs_through_the_binding() {
+        let arguments = [
+            "sed",
+            "'/Everything/,$$d'",
+            "input",
+            ">",
+            "output",
+            "&&",
+            "echo",
+            "$$HOME",
+        ];
+        let make = |verbatim| ninja_custom(arguments.map(BString::from).to_vec(), None, verbatim);
+        let legacy = make(false);
+        assert_eq!(
+            legacy.shell_text(),
+            "sed '/Everything/,$d' input > output && echo $HOME"
+        );
+        let verbatim = make(true);
+        assert_eq!(
+            verbatim.shell_text(),
+            r#"sed "'/Everything/,\$\$d'" input > output && echo "\$\$HOME""#
+        );
+    }
 
     #[test]
     fn verbatim_custom_command_quotes_only_non_operators() {

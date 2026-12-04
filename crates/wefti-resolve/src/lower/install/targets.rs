@@ -169,18 +169,17 @@ pub(super) fn lower(
         if plan.target {
             facts.have_install_rule.insert(*id);
         }
-        if raw.kind == TargetKind::ObjectLibrary {
+        let object_library = raw.kind == TargetKind::ObjectLibrary;
+        if object_library {
             let object_options = groups
                 .get(b"OBJECTS".as_slice())
                 .map_or_else(|| options.clone(), |group| group.merge(options));
-            if object_options
-                .destination
-                .as_ref()
-                .is_none_or(|value| value.is_empty())
-            {
-                continue;
-            }
-            for target in &matching {
+            let install_objects = !runtime_only
+                && object_options
+                    .destination
+                    .as_ref()
+                    .is_some_and(|value| !value.is_empty());
+            for target in matching.iter().filter(|_| install_objects) {
                 // The generator exists for every configuration. Only the
                 // installs of a matching configuration are actions.
                 let installs = matches_config(&object_options, &target.config);
@@ -222,9 +221,8 @@ pub(super) fn lower(
                     make_action(&options, b"", InstallActionKind::Code(BString::default()));
                 projection.add(manifest, &action, false, NamelinkMode::None, paths);
             }
-            continue;
         }
-        for target in &matching {
+        for target in matching.iter().filter(|_| !object_library) {
             let per_config = multi || matching.len() > 1;
             let projection = Projection {
                 rule: index,
@@ -1014,4 +1012,108 @@ fn ios_install_combined_code(
     out.extend_from_slice(indent);
     out.extend_from_slice(b"endif()");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use wefti_host::PureHost;
+    use wefti_model::{BT, InstallKind, TargetOrigin};
+
+    #[test]
+    fn object_libraries_install_headers_and_resources_with_or_without_object_destination()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for install_objects in [false, true] {
+            let mut model = ProjectModel::default();
+            model.set_root_dirs("/src".into(), "/out".into());
+            model.generator = Some(GeneratorKind::Ninja);
+            let mut target = Target::new(
+                "objects".into(),
+                TargetKind::ObjectLibrary,
+                TargetOrigin::Normal,
+                DirId::ROOT,
+                Default::default(),
+                Default::default(),
+            );
+            target
+                .sources
+                .push(BT::new("a.c".into(), Default::default()));
+            for (property, value) in [
+                ("PRIVATE_HEADER", "private.h"),
+                ("PUBLIC_HEADER", "public.h"),
+                ("RESOURCE", "resource"),
+            ] {
+                target.props.set(property.into(), value.into());
+            }
+            let id = model.add_target(target)?;
+            let rule = model.add_install(InstallRule {
+                dir: DirId::ROOT,
+                backtrace: Default::default(),
+                kind: InstallKind::Targets {
+                    targets: vec![id],
+                    export: None,
+                },
+                options: InstallOptions::default(),
+            });
+            let mut args = vec![
+                "TARGETS",
+                "objects",
+                "PRIVATE_HEADER",
+                "PUBLIC_HEADER",
+                "RESOURCE",
+                "DESTINATION",
+                "share",
+            ];
+            if install_objects {
+                args.extend(["OBJECTS", "DESTINATION", "lib"]);
+            }
+            for (index, arg) in args.into_iter().enumerate() {
+                model.global.props.set(
+                    format!("_WEFTI_INSTALL_{rule}_ARG{index}").into(),
+                    arg.into(),
+                );
+            }
+            let host = PureHost::default();
+            host.seed_file(Path::new("/src/a.c"), b"")?;
+            let result = crate::resolve(&model, &host, &[])?;
+            assert_eq!(
+                result.install_targets.have_install_rule.contains(&id),
+                install_objects
+            );
+            let installers: Vec<_> = result
+                .install_targets
+                .file_installers
+                .iter()
+                .map(|installer| {
+                    (
+                        installer.kind,
+                        installer.destination.as_slice(),
+                        installer.files.as_slice(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                installers,
+                [
+                    (
+                        TargetFileKind::PrivateHeader,
+                        b"include".as_slice(),
+                        [BString::from("/src/private.h")].as_slice()
+                    ),
+                    (
+                        TargetFileKind::PublicHeader,
+                        b"include".as_slice(),
+                        [BString::from("/src/public.h")].as_slice()
+                    ),
+                    (
+                        TargetFileKind::Resource,
+                        b"share".as_slice(),
+                        [BString::from("/src/resource")].as_slice()
+                    ),
+                ]
+            );
+        }
+        Ok(())
+    }
 }

@@ -431,13 +431,27 @@ pub fn codemodel_compile_info(
     let features = usage.collect(id, wefti_model::UsageField::CompileFeatures, &context)?;
     let standard =
         super::required_standard_for_target(model, target, &group.language, &features.entries);
+    let position_independent = if usage.has_interface_position_independent_code() {
+        let language =
+            crate::resolve_link::resolve_target_link_language(model, target, id, config, usage);
+        super::link::effective_position_independent(
+            model,
+            id,
+            target,
+            config,
+            language.as_ref().unwrap_or(&group.language),
+            Some(usage),
+        )
+    } else {
+        None
+    };
     let flags = compile_flag_parts(
         model,
         target,
         config,
         group,
         standard,
-        None,
+        position_independent,
         (None, Some(usage)),
         FlagText::CodeModel,
     )?;
@@ -1872,4 +1886,67 @@ mod tests {
         assert_eq!(cache.parts.len(), 2);
         Ok(())
     }
+}
+#[test]
+fn codemodel_pie_uses_the_configured_interface_requirement()
+-> Result<(), Box<dyn std::error::Error>> {
+    use wefti_model::{BT, LinkItem, TargetKind, TargetOrigin};
+
+    let mut model = ProjectModel::default();
+    for (name, value) in [
+        ("CMAKE_C_COMPILE_OPTIONS_PIE", "-fPIE"),
+        ("CMAKE_C_COMPILE_OPTIONS_PIC", "-fPIC"),
+    ] {
+        model.global.props.set(name.into(), value.into());
+    }
+    let target = |name: &str, kind| {
+        Target::new(
+            name.into(),
+            kind,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        )
+    };
+    let mut iface = target("iface", TargetKind::InterfaceLibrary);
+    iface
+        .props
+        .set("INTERFACE_POSITION_INDEPENDENT_CODE".into(), "ON".into());
+    model.add_target(iface)?;
+    let group = CompileGroup {
+        language: "C".into(),
+        ..CompileGroup::default()
+    };
+    for (name, kind, link, expected) in [
+        (
+            "app",
+            TargetKind::Executable,
+            "$<$<CONFIG:Debug>:iface>",
+            "-fPIE",
+        ),
+        ("lib", TargetKind::StaticLibrary, "iface", "-fPIC"),
+        ("link", TargetKind::Executable, "$<LINK_ONLY:iface>", ""),
+    ] {
+        let mut raw = target(name, kind);
+        raw.usage.link_libraries = Some(vec![LinkItem {
+            text: BT::new(link.into(), Default::default()),
+            lookup_dir: DirId::ROOT,
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: None,
+        }]);
+        let id = model.add_target(raw)?;
+        let raw = model.target(id).ok_or("Missing target.")?;
+        let mut usage = UsageResolver::new(&model);
+        let flags = |config: &str, usage: &mut UsageResolver<'_>| {
+            codemodel_compile_info(&model, raw, &ConfigId(config.into()), &group, usage)
+                .map(|(flags, _)| flags)
+        };
+        assert_eq!(flags("Debug", &mut usage)?, expected);
+        if name == "app" {
+            assert!(flags("Release", &mut usage)?.is_empty());
+        }
+    }
+    Ok(())
 }
