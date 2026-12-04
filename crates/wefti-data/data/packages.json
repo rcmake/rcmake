@@ -3,7 +3,10 @@
   "packages": [
     {
       "name": "abseil",
-      "aliases": ["absl", "abseil-cpp"],
+      "aliases": [
+        "absl",
+        "abseil-cpp"
+      ],
       "cmake_name": "absl",
       "repository": "https://github.com/abseil/abseil-cpp.git",
       "default_tag": "20250127.0",
@@ -39,7 +42,9 @@
     },
     {
       "name": "benchmark",
-      "aliases": ["google-benchmark"],
+      "aliases": [
+        "google-benchmark"
+      ],
       "cmake_name": "benchmark",
       "repository": "https://github.com/google/benchmark.git",
       "default_tag": "v1.9.1",
@@ -84,7 +89,9 @@
     },
     {
       "name": "bullet3",
-      "aliases": ["bullet"],
+      "aliases": [
+        "bullet"
+      ],
       "cmake_name": "Bullet",
       "repository": "https://github.com/bulletphysics/bullet3.git",
       "default_tag": "3.25",
@@ -93,7 +100,9 @@
     },
     {
       "name": "c-ares",
-      "aliases": ["cares"],
+      "aliases": [
+        "cares"
+      ],
       "cmake_name": "c-ares",
       "repository": "https://github.com/c-ares/c-ares.git",
       "default_tag": "v1.34.4",
@@ -102,7 +111,9 @@
     },
     {
       "name": "capnproto",
-      "aliases": ["capnp"],
+      "aliases": [
+        "capnp"
+      ],
       "cmake_name": "CapnProto",
       "repository": "https://github.com/capnproto/capnproto.git",
       "default_tag": "v1.1.0",
@@ -111,7 +122,9 @@
     },
     {
       "name": "catch2",
-      "aliases": ["catch"],
+      "aliases": [
+        "catch"
+      ],
       "cmake_name": "Catch2",
       "repository": "https://github.com/catchorg/Catch2.git",
       "default_tag": "v3.8.0",
@@ -129,7 +142,9 @@
     },
     {
       "name": "cli11",
-      "aliases": ["cli"],
+      "aliases": [
+        "cli"
+      ],
       "cmake_name": "CLI11",
       "repository": "https://github.com/CLIUtils/CLI11.git",
       "default_tag": "v2.4.2",
@@ -138,7 +153,9 @@
     },
     {
       "name": "concurrentqueue",
-      "aliases": ["moodycamel"],
+      "aliases": [
+        "moodycamel"
+      ],
       "cmake_name": "concurrentqueue",
       "repository": "https://github.com/cameron314/concurrentqueue.git",
       "default_tag": "v1.0.4",
@@ -147,7 +164,9 @@
     },
     {
       "name": "cpp-httplib",
-      "aliases": ["httplib"],
+      "aliases": [
+        "httplib"
+      ],
       "cmake_name": "httplib",
       "repository": "https://github.com/yhirose/cpp-httplib.git",
       "default_tag": "v0.18.3",
@@ -174,7 +193,9 @@
     },
     {
       "name": "curl",
-      "aliases": ["libcurl"],
+      "aliases": [
+        "libcurl"
+      ],
       "cmake_name": "CURL",
       "repository": "https://github.com/curl/curl.git",
       "default_tag": "curl-8_12_1",
@@ -192,7 +213,9 @@
     },
     {
       "name": "date",
-      "aliases": ["howard-hinnant-date"],
+      "aliases": [
+        "howard-hinnant-date"
+      ],
       "cmake_name": "date",
       "repository": "https://github.com/HowardHinnant/date.git",
       "default_tag": "v3.0.3",
@@ -219,7 +242,9 @@
     },
     {
       "name": "eigen",
-      "aliases": ["eigen3"],
+      "aliases": [
+        "eigen3"
+      ],
       "cmake_name": "Eigen3",
       "repository": "https://gitlab.com/libeigen/eigen.git",
       "default_tag": "3.4.0",
@@ -236,17 +261,10 @@
       "description": "Fast and reliable entity component system in modern C++"
     },
     {
-      "name": "expected",
-      "aliases": ["tl-expected"],
-      "cmake_name": "tl-expected",
-      "repository": "https://github.com/TartanLlama/expected.git",
-      "default_tag": "v1.1.0",
-      "link_target": "tl::expected",
-      "description": "C++11/14/17 std::expected with functional-style extensions"
-    },
-    {
       "name": "expat",
-      "aliases": ["libexpat"],
+      "aliases": [
+        "libexpat"
+      ],
       "cmake_name": "expat",
       "repository": "https://github.com/libexpat/libexpat.git",
       "default_tag": "R_2_6_4",
@@ -254,8 +272,21 @@
       "description": "Fast streaming XML parser written in C99"
     },
     {
+      "name": "expected",
+      "aliases": [
+        "tl-expected"
+      ],
+      "cmake_name": "tl-expected",
+      "repository": "https://github.com/TartanLlama/expected.git",
+      "default_tag": "v1.1.0",
+      "link_target": "tl::expected",
+      "description": "C++11/14/17 std::expected with functional-style extensions"
+    },
+    {
       "name": "fast-float",
-      "aliases": ["fast_float"],
+      "aliases": [
+        "fast_float"
+      ],
       "cmake_name": "FastFloat",
       "repository": "https://github.com/fastfloat/fast_float.git",
       "default_tag": "v8.0.0",
@@ -291,7 +322,9 @@
     },
     {
       "name": "fmt",
-      "aliases": ["fmtlib"],
+      "aliases": [
+        "fmtlib"
+      ],
       "cmake_name": "fmt",
       "repository": "https://github.com/fmtlib/fmt.git",
       "default_tag": "11.1.4",
@@ -336,7 +369,9 @@
     },
     {
       "name": "glfw",
-      "aliases": ["glfw3"],
+      "aliases": [
+        "glfw3"
+      ],
       "cmake_name": "glfw3",
       "repository": "https://github.com/glfw/glfw.git",
       "default_tag": "3.4",
@@ -363,7 +398,10 @@
     },
     {
       "name": "googletest",
-      "aliases": ["gtest", "gmock"],
+      "aliases": [
+        "gtest",
+        "gmock"
+      ],
       "cmake_name": "GTest",
       "repository": "https://github.com/google/googletest.git",
       "default_tag": "v1.16.0",
@@ -390,7 +428,9 @@
     },
     {
       "name": "highway",
-      "aliases": ["hwy"],
+      "aliases": [
+        "hwy"
+      ],
       "cmake_name": "hwy",
       "repository": "https://github.com/google/highway.git",
       "default_tag": "1.2.0",
@@ -408,7 +448,9 @@
     },
     {
       "name": "jolt",
-      "aliases": ["joltphysics"],
+      "aliases": [
+        "joltphysics"
+      ],
       "cmake_name": "Jolt",
       "repository": "https://github.com/jrouwe/JoltPhysics.git",
       "default_tag": "v5.2.0",
@@ -417,7 +459,10 @@
     },
     {
       "name": "json",
-      "aliases": ["nlohmann-json", "nlohmann_json"],
+      "aliases": [
+        "nlohmann-json",
+        "nlohmann_json"
+      ],
       "cmake_name": "nlohmann_json",
       "repository": "https://github.com/nlohmann/json.git",
       "default_tag": "v3.11.3",
@@ -462,7 +507,9 @@
     },
     {
       "name": "libjpeg-turbo",
-      "aliases": ["jpeg"],
+      "aliases": [
+        "jpeg"
+      ],
       "cmake_name": "libjpeg-turbo",
       "repository": "https://github.com/libjpeg-turbo/libjpeg-turbo.git",
       "default_tag": "3.1.0",
@@ -471,7 +518,9 @@
     },
     {
       "name": "libpng",
-      "aliases": ["png"],
+      "aliases": [
+        "png"
+      ],
       "cmake_name": "PNG",
       "repository": "https://github.com/pnggroup/libpng.git",
       "default_tag": "v1.6.46",
@@ -480,7 +529,9 @@
     },
     {
       "name": "libsndfile",
-      "aliases": ["sndfile"],
+      "aliases": [
+        "sndfile"
+      ],
       "cmake_name": "SndFile",
       "repository": "https://github.com/libsndfile/libsndfile.git",
       "default_tag": "1.2.2",
@@ -498,7 +549,9 @@
     },
     {
       "name": "libuv",
-      "aliases": ["uv"],
+      "aliases": [
+        "uv"
+      ],
       "cmake_name": "libuv",
       "repository": "https://github.com/libuv/libuv.git",
       "default_tag": "v1.50.0",
@@ -507,7 +560,9 @@
     },
     {
       "name": "libwebp",
-      "aliases": ["webp"],
+      "aliases": [
+        "webp"
+      ],
       "cmake_name": "WebP",
       "repository": "https://github.com/webmproject/libwebp.git",
       "default_tag": "v1.5.0",
@@ -534,7 +589,9 @@
     },
     {
       "name": "magic-enum",
-      "aliases": ["magic_enum"],
+      "aliases": [
+        "magic_enum"
+      ],
       "cmake_name": "magic_enum",
       "repository": "https://github.com/Neargye/magic_enum.git",
       "default_tag": "v0.9.7",
@@ -570,21 +627,14 @@
     },
     {
       "name": "msgpack",
-      "aliases": ["msgpack-c"],
+      "aliases": [
+        "msgpack-c"
+      ],
       "cmake_name": "msgpack-cxx",
       "repository": "https://github.com/msgpack/msgpack-c.git",
       "default_tag": "cpp-7.0.0",
       "link_target": "msgpack-cxx",
       "description": "MessagePack implementation for C++"
-    },
-    {
-      "name": "nanobind",
-      "aliases": [],
-      "cmake_name": "nanobind",
-      "repository": "https://github.com/wjakob/nanobind.git",
-      "default_tag": "v2.5.0",
-      "link_target": "nanobind-static",
-      "description": "Tiny and efficient C++/Python bindings"
     },
     {
       "name": "nameof",
@@ -594,6 +644,15 @@
       "default_tag": "v0.10.4",
       "link_target": "nameof::nameof",
       "description": "Nameof operator for modern C++"
+    },
+    {
+      "name": "nanobind",
+      "aliases": [],
+      "cmake_name": "nanobind",
+      "repository": "https://github.com/wjakob/nanobind.git",
+      "default_tag": "v2.5.0",
+      "link_target": "nanobind-static",
+      "description": "Tiny and efficient C++/Python bindings"
     },
     {
       "name": "nghttp2",
@@ -606,7 +665,9 @@
     },
     {
       "name": "ogg",
-      "aliases": ["libogg"],
+      "aliases": [
+        "libogg"
+      ],
       "cmake_name": "Ogg",
       "repository": "https://github.com/xiph/ogg.git",
       "default_tag": "v1.3.5",
@@ -615,7 +676,9 @@
     },
     {
       "name": "onetbb",
-      "aliases": ["tbb"],
+      "aliases": [
+        "tbb"
+      ],
       "cmake_name": "TBB",
       "repository": "https://github.com/uxlfoundation/oneTBB.git",
       "default_tag": "v2022.0.0",
@@ -624,7 +687,9 @@
     },
     {
       "name": "openal-soft",
-      "aliases": ["openal"],
+      "aliases": [
+        "openal"
+      ],
       "cmake_name": "OpenAL",
       "repository": "https://github.com/kcat/openal-soft.git",
       "default_tag": "1.24.2",
@@ -669,7 +734,9 @@
     },
     {
       "name": "pqxx",
-      "aliases": ["libpqxx"],
+      "aliases": [
+        "libpqxx"
+      ],
       "cmake_name": "libpqxx",
       "repository": "https://github.com/jtv/libpqxx.git",
       "default_tag": "7.10.0",
@@ -777,7 +844,9 @@
     },
     {
       "name": "sdl3",
-      "aliases": ["sdl"],
+      "aliases": [
+        "sdl"
+      ],
       "cmake_name": "SDL3",
       "repository": "https://github.com/libsdl-org/SDL.git",
       "default_tag": "release-3.2.4",
@@ -840,7 +909,9 @@
     },
     {
       "name": "tomlplusplus",
-      "aliases": ["toml++"],
+      "aliases": [
+        "toml++"
+      ],
       "cmake_name": "tomlplusplus",
       "repository": "https://github.com/marzer/tomlplusplus.git",
       "default_tag": "v3.4.0",
@@ -858,7 +929,9 @@
     },
     {
       "name": "unordered-dense",
-      "aliases": ["unordered_dense"],
+      "aliases": [
+        "unordered_dense"
+      ],
       "cmake_name": "unordered_dense",
       "repository": "https://github.com/martinus/unordered_dense.git",
       "default_tag": "v4.5.0",
@@ -876,7 +949,9 @@
     },
     {
       "name": "vorbis",
-      "aliases": ["libvorbis"],
+      "aliases": [
+        "libvorbis"
+      ],
       "cmake_name": "Vorbis",
       "repository": "https://github.com/xiph/vorbis.git",
       "default_tag": "v1.3.7",
@@ -885,7 +960,9 @@
     },
     {
       "name": "vulkan-headers",
-      "aliases": ["vulkan"],
+      "aliases": [
+        "vulkan"
+      ],
       "cmake_name": "VulkanHeaders",
       "repository": "https://github.com/KhronosGroup/Vulkan-Headers.git",
       "default_tag": "v1.4.307",
@@ -903,7 +980,9 @@
     },
     {
       "name": "xz",
-      "aliases": ["liblzma"],
+      "aliases": [
+        "liblzma"
+      ],
       "cmake_name": "liblzma",
       "repository": "https://github.com/tukaani-project/xz.git",
       "default_tag": "v5.6.4",
@@ -912,7 +991,9 @@
     },
     {
       "name": "yaml-cpp",
-      "aliases": ["yaml"],
+      "aliases": [
+        "yaml"
+      ],
       "cmake_name": "yaml-cpp",
       "repository": "https://github.com/jbeder/yaml-cpp.git",
       "default_tag": "0.8.0",
@@ -948,7 +1029,9 @@
     },
     {
       "name": "zstd",
-      "aliases": ["zstandard"],
+      "aliases": [
+        "zstandard"
+      ],
       "cmake_name": "zstd",
       "repository": "https://github.com/facebook/zstd.git",
       "default_tag": "v1.5.6",
