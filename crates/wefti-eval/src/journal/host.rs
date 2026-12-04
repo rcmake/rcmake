@@ -209,8 +209,8 @@ pub(super) struct RunQuery {
     pub(super) output: JournalDigest,
 }
 
-pub(super) const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
-pub(super) const VERSION_OUTPUT_LIMIT: usize = 4096;
+pub(super) const VERSION_TIMEOUT: Duration = crate::VERSION_QUERY_TIMEOUT;
+pub(super) const VERSION_OUTPUT_LIMIT: usize = crate::VERSION_QUERY_OUTPUT_LIMIT;
 
 impl RunQuery {
     /// Track only the shape of the version query that the no-op check can repeat.

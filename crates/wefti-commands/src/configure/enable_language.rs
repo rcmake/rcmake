@@ -844,11 +844,14 @@ impl Bootstrap {
             stdin: wefti_host::Input::Null,
             stdout: wefti_host::Output::Capture,
             stderr: wefti_host::Output::Capture,
-            timeout: Some(std::time::Duration::from_secs(30)),
+            timeout: Some(wefti_eval::VERSION_QUERY_TIMEOUT),
             tee: false,
             default_error_mode: false,
         };
-        let error = match cx.host().run_bounded(&request, 4096) {
+        let error = match cx
+            .host()
+            .run_bounded(&request, wefti_eval::VERSION_QUERY_OUTPUT_LIMIT)
+        {
             Ok(output) if output.results == [wefti_host::ProcessResult::Exited(0)] => {
                 let version = parse_ninja_version(&output.stdout);
                 if let Some(version) = version.filter(|version| ninja_version_supported(version)) {

@@ -93,6 +93,12 @@ pub use usage_track::{
 };
 pub use wefti_model::Binding;
 
+/// Timeout shared by build-tool `--version` probes and configure no-op replay.
+pub const VERSION_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Captured-output limit shared by build-tool `--version` probes and configure no-op replay.
+pub const VERSION_QUERY_OUTPUT_LIMIT: usize = 4096;
+
 use code::Code;
 use scope::VarStack;
 use stack::LayeredStack;

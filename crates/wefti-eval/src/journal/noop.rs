@@ -1467,13 +1467,13 @@ mod tests {
             stdin: wefti_host::Input::Null,
             stdout: wefti_host::Output::Capture,
             stderr: wefti_host::Output::Capture,
-            timeout: Some(std::time::Duration::from_secs(5)),
+            timeout: Some(crate::VERSION_QUERY_TIMEOUT),
             tee: false,
             default_error_mode: false,
         };
         let output = cx
             .host()
-            .run_bounded(&request, 4096)
+            .run_bounded(&request, crate::VERSION_QUERY_OUTPUT_LIMIT)
             .map_err(|error| CmdError::status(error.to_string()))?;
         cx.set_var(&name.value, BString::from(output.stdout));
         Ok(Flow::Normal)
