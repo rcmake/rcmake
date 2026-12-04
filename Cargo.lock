@@ -1257,6 +1257,7 @@ dependencies = [
  "wefti-buildinfo",
  "wefti-host",
  "wefti-json",
+ "wefti-ninja",
  "wefti-presets",
 ]
 
