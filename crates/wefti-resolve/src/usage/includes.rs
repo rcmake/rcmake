@@ -328,8 +328,8 @@ impl UsageResolver<'_> {
             }
         }
         let has_standard = !standard_includes.is_empty();
-        let mut raw: Vec<_> = current_dirs
-            .chain(swift_module_dirs)
+        let mut target_entries: Vec<_> = swift_module_dirs
+            .into_iter()
             .chain(
                 usage.entries.into_iter().zip(
                     chains
@@ -343,6 +343,31 @@ impl UsageResolver<'_> {
                 path.value = normalize_include_separators(&path.value);
                 (path, hops, false)
             })
+            .collect();
+        if definition(
+            self.model,
+            owner.dir,
+            b"CMAKE_INCLUDE_DIRECTORIES_PROJECT_BEFORE",
+        )
+        .is_some_and(|value| truth::is_on(value))
+        {
+            let root = self.model.dir(DirId::ROOT);
+            let root_src = normalize_include_separators(&root.source_dir);
+            let root_bin = normalize_include_separators(&root.binary_dir);
+            let case_insensitive = case_insensitive_host_paths(self.model, owner.dir);
+            let (mut in_project, mut external): (Vec<_>, Vec<_>) =
+                target_entries.into_iter().partition(|(path, _, _)| {
+                    is_in_project_tree(&path.value, &root_src, &root_bin, case_insensitive)
+                });
+            in_project.append(&mut external);
+            target_entries = in_project;
+        }
+        let mut raw: Vec<_> = current_dirs
+            .map(|(mut path, hops)| {
+                path.value = normalize_include_separators(&path.value);
+                (path, hops, false)
+            })
+            .chain(target_entries)
             .chain(standard_includes.into_iter().map(|(mut path, hops)| {
                 path.value = normalize_include_separators(&path.value);
                 (path, hops, true)
@@ -526,6 +551,57 @@ pub(crate) fn normalize_include_separators(path: &[u8]) -> wefti_base::BString {
     out.into()
 }
 
+fn case_insensitive_host_paths(model: &ProjectModel, dir: DirId) -> bool {
+    definition(model, dir, b"CMAKE_HOST_SYSTEM_NAME").map_or_else(
+        || {
+            definition(model, dir, b"CMAKE_HOST_WIN32").is_some_and(|value| truth::is_on(value))
+                || definition(model, dir, b"CMAKE_HOST_APPLE")
+                    .is_some_and(|value| truth::is_on(value))
+                || (definition(model, dir, b"CMAKE_HOST_WIN32").is_none()
+                    && definition(model, dir, b"CMAKE_HOST_APPLE").is_none()
+                    && cfg!(any(windows, target_os = "macos")))
+        },
+        |value| value.eq_ignore_ascii_case(b"Windows") || value.eq_ignore_ascii_case(b"Darwin"),
+    )
+}
+
+fn is_in_project_tree(
+    path: &[u8],
+    root_src: &[u8],
+    root_bin: &[u8],
+    case_insensitive: bool,
+) -> bool {
+    let matches_root = |root: &[u8]| {
+        if root.is_empty() {
+            return false;
+        }
+        paths_equal(path, root, case_insensitive) || is_subdirectory(path, root, case_insensitive)
+    };
+    matches_root(root_src) || matches_root(root_bin)
+}
+
+fn paths_equal(left: &[u8], right: &[u8], case_insensitive: bool) -> bool {
+    if case_insensitive {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left == right
+    }
+}
+
+fn is_subdirectory(subdir: &[u8], dir: &[u8], case_insensitive: bool) -> bool {
+    if dir.is_empty() || subdir.len() <= dir.len() {
+        return false;
+    }
+    let is_root = dir.last() == Some(&b'/');
+    let slash_pos = if is_root { dir.len() - 1 } else { dir.len() };
+    if subdir.get(slash_pos) != Some(&b'/') {
+        return false;
+    }
+    subdir
+        .get(..dir.len())
+        .is_some_and(|prefix| paths_equal(prefix, dir, case_insensitive))
+}
+
 #[cfg(test)]
 mod tests {
     use wefti_genex::EvalContext;
@@ -589,6 +665,55 @@ mod tests {
         assert_eq!(includes.len(), 1);
         assert_eq!(includes[0].path.value, "/src/hal/carotene/hal/../include");
         assert!(includes[0].system);
+        Ok(())
+    }
+
+    #[test]
+    fn project_before_partitions_in_project_includes_at_directory_boundaries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+        model.dir_mut(DirId::ROOT).vars.insert(
+            "CMAKE_INCLUDE_DIRECTORIES_PROJECT_BEFORE".into(),
+            "ON".into(),
+        );
+        let mut target = Target::new(
+            "app".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        for inc in [
+            "/src-external",
+            "/opt/ext/include",
+            "/src/include",
+            "/build/generated",
+            "/src",
+        ] {
+            target.usage.push(
+                UsageField::IncludeDirectories,
+                BT::new(inc.into(), Default::default()),
+            );
+        }
+        let id = model.add_target(target)?;
+        let mut resolver = UsageResolver::new(&model);
+        let paths: Vec<String> = resolver
+            .collect_includes(id, &EvalContext::default())?
+            .into_iter()
+            .map(|inc| inc.path.value.to_string())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/src/include",
+                "/build/generated",
+                "/src",
+                "/src-external",
+                "/opt/ext/include",
+            ]
+        );
         Ok(())
     }
 }

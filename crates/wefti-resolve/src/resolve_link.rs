@@ -1031,7 +1031,10 @@ fn framework_root<'p>(
         return None;
     }
     match layout {
-        _ if imported && Lexical::new(path).absolute() && path.ends_with(b".framework") => {
+        _ if imported
+            && (path.starts_with(b"/") || Lexical::new(path).absolute())
+            && path.ends_with(b".framework") =>
+        {
             Some(path)
         }
         ide::BundleKind::Framework { .. } => layout.root(path),

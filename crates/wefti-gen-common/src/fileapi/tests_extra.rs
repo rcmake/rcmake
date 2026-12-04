@@ -3077,3 +3077,138 @@ fn codemodel_object_sources_links_and_pch_match_cmake_451() -> Result<(), Box<dy
     assert!(failures.is_empty(), "{failures:#?}");
     Ok(())
 }
+
+#[test]
+fn automatic_current_dir_and_export_symbol_keep_empty_backtraces()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+
+    use wefti_diag::{Backtrace, Frame, FrameKind};
+    use wefti_genex::ConfigId;
+    use wefti_model::{BT, LinkItem, Target, TargetKind, TargetOrigin, UsageField};
+
+    let cmd_bt = |line: u32, name: &[u8]| {
+        Backtrace::default().push(Frame {
+            file: Arc::from(b"/src/CMakeLists.txt".as_slice()),
+            line,
+            kind: FrameKind::Command,
+            name: Some(Arc::from(name)),
+        })
+    };
+
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    host.seed_file(Path::new("/src/main.c"), b"int main(void) { return 0; }\n")?;
+    host.seed_file(&build.join(".cmake/api/v1/query/codemodel-v2"), b"")?;
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    model.dir_mut(DirId::ROOT).vars.extend([
+        ("CMAKE_INCLUDE_CURRENT_DIR".into(), "ON".into()),
+        ("CMAKE_INCLUDE_CURRENT_DIR_IN_INTERFACE".into(), "ON".into()),
+    ]);
+    model
+        .global
+        .props
+        .set("ENABLED_LANGUAGES".into(), "C".into());
+    let mut dep = Target::new(
+        "dep".into(),
+        TargetKind::InterfaceLibrary,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        Default::default(),
+        Default::default(),
+    );
+    dep.usage.push(
+        UsageField::InterfaceIncludeDirectories,
+        BT::new("/src/dep".into(), cmd_bt(5, b"target_include_directories")),
+    );
+    model.add_target(dep)?;
+
+    let mut app = Target::new(
+        "app".into(),
+        TargetKind::SharedLibrary,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        Default::default(),
+        Default::default(),
+    );
+    app.sources
+        .push(BT::new("main.c".into(), Default::default()));
+    app.usage.push(
+        UsageField::CompileDefinitions,
+        BT::new(
+            "app_EXPORTS".into(),
+            cmd_bt(8, b"target_compile_definitions"),
+        ),
+    );
+    app.usage.link_libraries = Some(vec![LinkItem {
+        text: BT::new("dep".into(), cmd_bt(9, b"target_link_libraries")),
+        lookup_dir: DirId::ROOT,
+        opens_lookup_scope: false,
+        closes_lookup_scope: false,
+        scope: None,
+    }]);
+    model.add_target(app)?;
+
+    let resolved = wefti_resolve::resolve(&model, &host, &[ConfigId::default()])?;
+    write_replies(&model, &resolved, &host, build)?;
+    let reply = target_reply(&host, build, "app")?;
+    let Object(group) = reply
+        .get(b"compileGroups".as_slice())
+        .and_then(|v| match v {
+            Array(items) => items.first(),
+            _ => None,
+        })
+        .ok_or("missing compileGroup")?
+    else {
+        return Err("expected compileGroup object".into());
+    };
+    let Array(defines) = group.get(b"defines".as_slice()).ok_or("missing defines")? else {
+        return Err("expected defines array".into());
+    };
+    let exports_def = defines
+        .iter()
+        .find_map(|item| match item {
+            Object(o) if o.get(b"define".as_slice()) == Some(&Value::string("app_EXPORTS")) => {
+                Some(o)
+            }
+            _ => None,
+        })
+        .ok_or("missing app_EXPORTS define")?;
+    assert!(
+        !exports_def.contains_key(b"backtrace".as_slice()),
+        "automatic export symbol must omit backtrace even with explicit duplicate: {exports_def:?}"
+    );
+
+    let Array(includes) = group
+        .get(b"includes".as_slice())
+        .ok_or("missing includes")?
+    else {
+        return Err("expected includes array".into());
+    };
+    let find_inc = |path: &str| {
+        includes.iter().find_map(|item| match item {
+            Object(o) if o.get(b"path".as_slice()) == Some(&Value::string(path)) => Some(o),
+            _ => None,
+        })
+    };
+    assert!(
+        !find_inc("/build")
+            .ok_or("missing /build include")?
+            .contains_key(b"backtrace".as_slice()),
+        "automatic current binary dir must keep empty backtrace"
+    );
+    assert!(
+        !find_inc("/src")
+            .ok_or("missing /src include")?
+            .contains_key(b"backtrace".as_slice()),
+        "automatic current source dir must keep empty backtrace"
+    );
+    assert!(
+        find_inc("/src/dep")
+            .ok_or("missing /src/dep include")?
+            .contains_key(b"backtrace".as_slice()),
+        "inherited dependency include must retain link backtrace"
+    );
+    Ok(())
+}

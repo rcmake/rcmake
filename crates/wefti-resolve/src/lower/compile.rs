@@ -53,13 +53,25 @@ pub(super) fn language_flag_values<'a>(
     language: &[u8],
 ) -> impl Iterator<Item = &'a BString> + use<'a> {
     let base = [b"CMAKE_", language, b"_FLAGS"].concat();
-    let configured = [base.as_slice(), b"_", &config.0.to_ascii_uppercase()].concat();
+    let configured = (!config.0.is_empty())
+        .then(|| [base.as_slice(), b"_", &config.0.to_ascii_uppercase()].concat());
     [
         definition(model, target.dir, &base),
-        definition(model, target.dir, &configured),
+        configured
+            .as_deref()
+            .and_then(|key| definition(model, target.dir, key)),
     ]
     .into_iter()
     .flatten()
+    .filter(|value| !is_cmake_whitespace_only(value))
+}
+
+fn is_cmake_whitespace_only(bytes: &[u8]) -> bool {
+    // Matches `cmLocalGenerator::AppendFlags` / `kwsysString_isspace`: ASCII whitespace
+    // including vertical tab (`\x0b`) and form feed (`\x0c`).
+    bytes
+        .iter()
+        .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c'))
 }
 
 fn compile_flags(
@@ -1948,5 +1960,40 @@ fn codemodel_pie_uses_the_configured_interface_requirement()
             assert!(flags("Release", &mut usage)?.is_empty());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn language_flag_values_discard_whitespace_only_and_empty_config() -> Result<(), ResolveError> {
+    use wefti_model::{TargetKind, TargetOrigin};
+
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    model.dir_mut(DirId::ROOT).vars.extend([
+        (
+            "CMAKE_C_FLAGS".into(),
+            "-DLEFT=1  -Wno-asm-operand-widths".into(),
+        ),
+        ("CMAKE_C_FLAGS_DEBUG".into(), " \t\x0b ".into()),
+        ("CMAKE_C_FLAGS_".into(), "-DSHOULD_NOT_APPEAR".into()),
+    ]);
+    let target = Target::new(
+        "app".into(),
+        TargetKind::Executable,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        Default::default(),
+        Default::default(),
+    );
+    let debug_flags: Vec<_> =
+        language_flag_values(&model, &target, &ConfigId("Debug".into()), b"C")
+            .map(|v| v.to_string())
+            .collect();
+    assert_eq!(debug_flags, ["-DLEFT=1  -Wno-asm-operand-widths"]);
+    let empty_cfg_flags: Vec<_> =
+        language_flag_values(&model, &target, &ConfigId(BString::default()), b"C")
+            .map(|v| v.to_string())
+            .collect();
+    assert_eq!(empty_cfg_flags, ["-DLEFT=1  -Wno-asm-operand-widths"]);
     Ok(())
 }

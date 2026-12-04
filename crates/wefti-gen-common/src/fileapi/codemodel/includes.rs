@@ -101,7 +101,7 @@ pub(super) fn interface_includes(
         .collect())
 }
 
-fn normalize_include_separators(path: &[u8]) -> BString {
+pub(super) fn normalize_include_separators(path: &[u8]) -> BString {
     let separator = |byte: u8| if byte == b'\\' { b'/' } else { byte };
     let mut path: Vec<_> = path.iter().copied().map(separator).collect();
     let unc = matches!(path.as_slice(), [b'/', b'/', ..]) && path.get(2) != Some(&b'/');

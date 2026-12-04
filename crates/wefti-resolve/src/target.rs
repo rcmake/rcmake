@@ -366,9 +366,11 @@ pub(crate) fn resolve_target<'a>(
                                 )?
                                 .entries,
                         );
-                        if let Some(symbol) = &export_symbol
-                            && !defines.iter().any(|define| define.value == *symbol)
-                        {
+                        if let Some(symbol) = &export_symbol {
+                            // `cmLocalGenerator::AddCompileDefinitions` inserts the automatic
+                            // export symbol first with an empty backtrace, winning deduplication
+                            // over any explicit duplicate in `COMPILE_DEFINITIONS`.
+                            defines.retain(|define| define.value != *symbol);
                             defines.insert(0, BT::new(symbol.clone(), Backtrace::default()));
                         }
                         if target.policies.policies.get(wefti_diag::PolicyId::new(204))

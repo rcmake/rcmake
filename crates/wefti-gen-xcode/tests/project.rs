@@ -6,7 +6,10 @@ use std::path::Path;
 
 use wefti_gen_common::ide::{BuildRequest, Jobs};
 use wefti_gen_xcode::{build_commands, generate, populate_guid_cache};
-use wefti_host::{Host, PureHost, ReadRange, path::from_native};
+use wefti_host::{
+    Host, PureHost, ReadRange,
+    path::{from_native, from_native_cmake},
+};
 use wefti_model::{
     BT, CustomCommand, CustomCommandKind, DirId, GeneratorKind, InstallKind, InstallOptions,
     InstallRule, ProjectModel, Target, TargetEvent, TargetId, TargetKind, TargetOrigin,
@@ -207,7 +210,7 @@ fn bundle_post_build_phases_depend_on_generated_files() -> Result<(), Box<dyn st
         model
             .dir_mut(DirId::ROOT)
             .source_props
-            .entry(from_native(&source.join(file)))
+            .entry(from_native_cmake(&source.join(file)))
             .or_default()
             .set("MACOSX_PACKAGE_LOCATION".into(), "Resources".into());
     }

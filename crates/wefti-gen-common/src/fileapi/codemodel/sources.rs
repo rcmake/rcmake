@@ -1537,7 +1537,29 @@ impl CompileData {
                     .or_default()
                     .push((&original.backtrace, link_bt));
             }
+            let auto_current_dirs: [Option<BString>; 2] = if field == UsageField::IncludeDirectories
+                && let Some(raw_target) = raw
+                && api
+                    .model
+                    .definition(raw_target.dir, b"CMAKE_INCLUDE_CURRENT_DIR")
+                    .is_some_and(|value| is_on(value))
+            {
+                let dir = api.model.dir(raw_target.dir);
+                [&dir.binary_dir, &dir.source_dir].map(|path| {
+                    (!path.is_empty()).then(|| super::includes::normalize_include_separators(path))
+                })
+            } else {
+                [None, None]
+            };
             for entry in entries {
+                if entry.backtrace.is_empty()
+                    && auto_current_dirs
+                        .iter()
+                        .flatten()
+                        .any(|dir| dir.as_slice() == entry.value.as_slice())
+                {
+                    continue;
+                }
                 if let Some(candidates) = by_value.get(entry.value.as_slice())
                     && let Some(&(_, link_bt)) = candidates
                         .iter()
